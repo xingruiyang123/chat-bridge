@@ -5,16 +5,13 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from urllib.parse import quote
 
-BASE=Path(os.environ['LOCALAPPDATA'])/'ChatBridge'
-RUNTIME=BASE/'runtime.json'
-def runtime():
-    if not RUNTIME.is_file(): raise RuntimeError('Run install.ps1 first')
-    return json.loads(RUNTIME.read_text(encoding='utf-8-sig'))
 def call(*args):
-    r=runtime(); env=os.environ.copy()
-    p=subprocess.run([r['python'],'-B','-X','utf8',r['program'],*args],capture_output=True,text=True,encoding='utf-8',env=env,timeout=45)
+    python=Path(sys.executable).with_name('python.exe')
+    program=Path(__file__).resolve().with_name('bridge.py')
+    p=subprocess.run([str(python),'-B','-X','utf8',str(program),*args],capture_output=True,text=True,
+                     encoding='utf-8',timeout=45,creationflags=subprocess.CREATE_NO_WINDOW)
     if p.returncode: raise RuntimeError((p.stderr or p.stdout or 'operation failed').strip()[-500:])
-    return json.loads(p.stdout)
+    return p.stdout.rstrip('\r\n') if args[0]=='context' else json.loads(p.stdout)
 def open_desktop(url):
     if not url.startswith('codex://'): raise ValueError('Invalid desktop URL')
     os.startfile(url)

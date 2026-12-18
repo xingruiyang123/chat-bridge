@@ -8,21 +8,18 @@ from ctypes import wintypes as w
 BASE = Path(os.environ['LOCALAPPDATA'])/'ChatBridge'
 LOCATION = BASE/'location.txt'
 CODEX = Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex')
-ROOT = Path(os.environ.get('CHAT_BRIDGE_HOME') or
-            (LOCATION.read_text(encoding='utf-8-sig').strip() if LOCATION.exists() else BASE))
-DATA = ROOT/'private'
-QUEUE = DATA/'queue'
-INBOX = DATA/'导入'
 CAP = 512*1024*1024
 UUID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
-def assert_local_root():
+def configure(root=None):
     global ROOT, DATA, QUEUE, INBOX
-    if not ROOT.is_absolute() or ROOT.anchor == ROOT:
+    ROOT = Path(root or os.environ.get('CHAT_BRIDGE_HOME') or
+                (LOCATION.read_text(encoding='utf-8-sig').strip() if LOCATION.exists() else BASE))
+    if not ROOT.is_absolute() or ROOT.drive.startswith('\\\\') or ROOT.parent == ROOT or '..' in ROOT.parts:
         raise RuntimeError('Archive root must be an absolute dedicated folder')
-    if ROOT.is_symlink() or DATA.is_symlink():
-        raise RuntimeError('Archive root cannot be a reparse point')
     DATA, QUEUE, INBOX = ROOT/'private', ROOT/'private'/'queue', ROOT/'private'/'导入'
-assert_local_root()
+    if any(p.exists() and linked(p) for p in (ROOT,DATA)):
+        raise RuntimeError('Archive root cannot be a reparse point')
+    os.environ['CHAT_BRIDGE_HOME']=str(ROOT)
 def compact(o):
     return json.dumps(o,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def digest(s):
@@ -42,6 +39,7 @@ def fmt(t):
     return time.strftime('%Y-%m-%d %H:%M',time.localtime(t)) if t else '—'
 def linked(p):
     return bool(p.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+if __name__!='__main__':configure()
 class Blob(ctypes.Structure):
     _fields_=[('size',w.DWORD),('data',ctypes.c_void_p)]
 def crypt(data,encrypt):
@@ -279,7 +277,7 @@ def stats(db):
     c=db.execute('select count(*) from chats').fetchone()[0]
     n=db.execute('select count(distinct k) from revisions').fetchone()[0]
     return dict(index=c,with_text=n,index_only=c-n,versions=dict(db.execute('select source,count(*) from revisions group by source')),
-                local=get(db,'scan'),cloud=get(db,'cloud'),watch=get(db,'watch',0))
+                local=get(db,'scan'),cloud=get(db,'cloud'),watch=get(db,'watch',0),watch_state=watch_state(db))
 def request(db,name):
     if not re.fullmatch(r'packet-\d+-\d+\.json',name):raise ValueError('Invalid request')
     file=QUEUE/name
@@ -351,6 +349,24 @@ def source_id(db,k):
     row=db.execute('select source_id from chats where k=?',(k,)).fetchone()
     if not row or not row[0]: raise ValueError('Source conversation ID unavailable')
     return read(row[0])
+def watch_state(db):
+    if (DATA/'pause').exists():return 'paused'
+    if 0<=time.time()-get(db,'watch',0)<180:return 'recent'
+    return 'stale' if (DATA/'watch.enabled').is_file() else 'disabled'
+def start_watch():
+    import subprocess
+    subprocess.Popen([str(Path(sys.executable).with_name('pythonw.exe')),'-B','-X','utf8',
+                      str(Path(__file__).resolve()),'watch','--root',str(ROOT)],
+                     creationflags=subprocess.CREATE_NO_WINDOW)
+def prepare(db):
+    state=watch_state(db)
+    if state=='stale':
+        try:
+            start_watch()
+            state='restart_requested'
+        except OSError:
+            state='restart_failed'
+    return {'queue':str(QUEUE),'local':scan(db),'watch':state}
 def watch():
     import msvcrt
     with (DATA/'watch.lock').open('a+b') as lk:
@@ -371,34 +387,35 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('cmd',choices=['scan','status','search','context','source','import','watch','receive','prepare','gui','draft','pause','resume'])
     parser.add_argument('value',nargs='?',default='')
+    parser.add_argument('--root',help='Installed archive folder, including when AppData is redirected')
     parser.add_argument('--revision',type=int)
     parser.add_argument('--text-only',action='store_true')
-    parser.add_argument('--limit',type=int,default=30)
+    parser.add_argument('--limit',type=int)
     a=parser.parse_args()
+    configure(a.root)
     if a.cmd=='watch':watch();return
     if a.cmd=='gui':
         from window import launch
         launch();return
     with contextlib.closing(connect()) as db,db:
         if a.cmd=='scan':result=scan(db)
-        elif a.cmd=='prepare':result={'queue':str(QUEUE),'local':scan(db)}
+        elif a.cmd=='prepare':result=prepare(db)
         elif a.cmd=='status':result=stats(db)
         elif a.cmd=='receive':result=request(db,a.value)
         elif a.cmd=='import':result=load_export(db,Path(a.value))
         elif a.cmd=='pause':(DATA/'pause').touch();result={'paused':True}
         elif a.cmd=='resume':
-            import subprocess
             (DATA/'pause').unlink(missing_ok=True)
-            subprocess.Popen([str(Path(sys.executable).with_name('pythonw.exe')),'-B',str(Path(__file__).resolve()),'watch'],
-                             creationflags=subprocess.CREATE_NO_WINDOW)
+            (DATA/'watch.enabled').touch()
+            start_watch()
             result={'paused':False}
         elif a.cmd=='search':
             import itertools
             result=[dict(key=r['k'],title=sanitize(r['title']),state=label(r['revs'][0] if r['revs'] else None,r['updated']),
-                         versions=len(r['revs']),date=fmt(r['updated'])) for r in itertools.islice(chats(db,a.value,a.text_only),a.limit)]
+                         versions=len(r['revs']),date=fmt(r['updated'])) for r in itertools.islice(chats(db,a.value,a.text_only),30 if a.limit is None else a.limit)]
         elif a.cmd in ('draft','context'):
             if not re.fullmatch(r'[a-f0-9]{20}',a.value):raise ValueError('Use exact key from search')
-            msg=context(db,a.value,a.revision)
+            msg=context(db,a.value,a.revision,min(28000,max(600,a.limit if a.limit is not None else 28000)))
             if a.cmd=='context':print(msg);return
             from window import draft
             draft(a.value,a.revision);result={'draft':True}
@@ -411,5 +428,5 @@ if __name__=='__main__':
     except Exception as e:
         error=type(e).__name__
         if sys.stderr:print(compact({'error':error,'action':'Check installation, input, access and schema'}),file=sys.stderr)
-        if not sys.stderr and DATA.is_dir():(DATA/'error.txt').write_text(fmt(time.time())+' '+error,encoding='utf8')
+        if not sys.stderr and 'DATA' in globals() and DATA.is_dir() and not linked(DATA):(DATA/'error.txt').write_text(fmt(time.time())+' '+error,encoding='utf8')
         sys.exit(1)
