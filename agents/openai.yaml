@@ -1,0 +1,4 @@
+interface:
+  display_name: "跨账号续聊"
+  short_description: "在 Windows 桌面端备份聊天、检索旧对话并在换号后接着工作"
+  default_prompt: "用 $chat-bridge 同步当前账号的聊天，帮我找到上次的对话并准备续聊。"

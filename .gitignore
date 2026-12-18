@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+private/
+导入/
+*.sqlite
+*.sqlite3
+*.zip
+*.lnk
+.env
