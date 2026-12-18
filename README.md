@@ -12,6 +12,8 @@ Chat Bridge saves Chat-mode metadata and text locally, encrypts private content 
 
 ## Install
 
+Download the latest `chat-bridge-skill.zip` from the [Releases page](https://github.com/xingruiyang123/chat-bridge/releases).
+
 ```powershell
 powershell.exe -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Root D:\ChatBridge
 ```
